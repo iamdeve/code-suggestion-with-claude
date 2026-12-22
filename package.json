@@ -2,7 +2,7 @@
   "name": "claude-suggest",
   "displayName": "Claude Suggest (on demand)",
   "description": "On-demand inline code suggestions through your local Claude Code CLI and Claude subscription. No API key. Nothing is sent until you ask.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "yamin",
   "license": "MIT",
   "engines": {
@@ -19,7 +19,9 @@
     "commands": [
       {
         "command": "claudeSuggest.suggest",
-        "title": "Claude Suggest: Suggest Code Here"
+        "title": "Claude Suggest: Suggest Code Here",
+        "shortTitle": "Suggest Code Here (Claude)",
+        "icon": "$(sparkle)"
       },
       {
         "command": "claudeSuggest.cancel",
@@ -45,11 +47,23 @@
     "keybindings": [
       {
         "command": "claudeSuggest.suggest",
-        "key": "ctrl+alt+space",
+        "key": "alt+\\",
         "when": "editorTextFocus && !editorReadonly"
+      },
+      {
+        "command": "claudeSuggest.suggest",
+        "key": "ctrl+alt+space",
+        "when": "editorTextFocus && !editorReadonly && !isMac"
       }
     ],
     "menus": {
+      "editor/title": [
+        {
+          "command": "claudeSuggest.suggest",
+          "group": "navigation",
+          "when": "!isInDiffEditor && !activeEditorIsReadonly && resourceScheme =~ /^(file|untitled|vscode-remote)$/"
+        }
+      ],
       "editor/context": [
         {
           "command": "claudeSuggest.suggest",
@@ -145,6 +159,7 @@
     }
   },
   "scripts": {
-    "test": "node test/run.js"
+    "test": "node test/run.js",
+    "test:live": "node test/live.js"
   }
 }

@@ -7,16 +7,17 @@ No API key. Nothing is sent to Claude until you ask for a suggestion.
 
 1. Install the CLI: `npm install -g @anthropic-ai/claude-code`
 2. Run `claude` once in a terminal and sign in with your Claude subscription.
-3. Install this extension: Extensions panel → `...` menu → **Install from VSIX...** → pick `claude-suggest-0.1.0.vsix`.
+3. Install this extension: Extensions panel → `...` menu → **Install from VSIX...** → pick `claude-suggest-0.2.0.vsix`.
 
 ## Use
 
 Put the cursor where you want code, then do any one of these:
 
-- Press **Ctrl+Alt+Space**
+- Press **Option+\\** on macOS, **Alt+\\** (or Ctrl+Alt+Space) on Windows and Linux
+- Click the **sparkle button** at the top right of the editor
 - Click the **lightbulb** on the line and choose **✨ Claude: suggest code here** (or press `Ctrl+.`)
 - Right-click → **Claude Suggest: Suggest Code Here**
-- Click the status bar item (bottom right) → **Suggest code here**
+- Click **Claude: …** in the status bar (bottom right) → **Suggest code here**
 
 The suggestion appears as grey ghost text. **Tab** accepts it, **Esc** dismisses it.
 While a request is running, click the status bar item to cancel it.
@@ -25,7 +26,7 @@ If the lightbulb does not show on empty lines, set `editor.lightbulb.enabled` to
 
 ## Model
 
-Click the status bar item → **Switch model**, or change `claudeSuggest.model`.
+Click **Claude: …** in the status bar and pick one; the current model is ticked. Or change `claudeSuggest.model`.
 
 | Model | Use it for |
 |---|---|
@@ -57,6 +58,16 @@ Your real balance is on your Claude account's usage page.
 | `claudeSuggest.cliPath` | `claude` | Path to the CLI if VS Code cannot find it |
 | `claudeSuggest.timeoutSeconds` | 45 | Give up after this long |
 | `claudeSuggest.subscriptionOnly` | true | Hide API key variables from the CLI so only the subscription login is used |
+
+## Personal Claude settings
+
+Suggestion requests do not load your own Claude settings, `CLAUDE.md`, hooks or plugins. That keeps them small and fast.
+Values set only in `~/.claude/settings.json`, such as a proxy, therefore do not apply to suggestions.
+
+## Tests
+
+- `npm test`: no network, uses a fake CLI.
+- `npm run test:live [haiku|sonnet|opus]`: real requests at typical cursor positions, uses your subscription.
 
 ## Troubleshooting
 

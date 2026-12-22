@@ -5,9 +5,15 @@ const path = require('path');
 const crypto = require('crypto');
 const core = require('./lib/core');
 const { runClaude } = require('./lib/cli');
+const { placeSuggestion } = require('./lib/place');
 
 const STORE_KEY = 'claudeSuggest.usage.v1';
-const MODEL_LABELS = { haiku: 'Haiku', sonnet: 'Sonnet', opus: 'Opus' };
+const MODELS = [
+  { value: 'haiku', label: 'Haiku', detail: 'Fastest and cheapest. Good for most suggestions.' },
+  { value: 'sonnet', label: 'Sonnet', detail: 'Better on tricky logic. Uses more credit.' },
+  { value: 'opus', label: 'Opus', detail: 'Most capable, most expensive.' },
+];
+const SHORTCUT = process.platform === 'darwin' ? 'Option+\\' : 'Alt+\\';
 
 let ctx;
 let statusItem;
@@ -39,7 +45,8 @@ function cfg() {
 }
 
 function modelLabel(model) {
-  return MODEL_LABELS[model] || model;
+  const known = MODELS.find((m) => m.value === model);
+  return known ? known.label : model;
 }
 
 // ---------- usage ----------
@@ -67,11 +74,11 @@ function refreshStatus() {
   }
   const c = cfg();
   const t = core.totals(loadStore(), today()).all;
-  statusItem.text = `$(sparkle) ${modelLabel(c.model)}`;
+  statusItem.text = `$(sparkle) Claude: ${modelLabel(c.model)}`;
   statusItem.tooltip =
     `Claude Suggest · ${modelLabel(c.model)}\n` +
     `Today: ${t.requests} suggestion${t.requests === 1 ? '' : 's'} · ${core.money(t.costUsd)} est.\n` +
-    'Click for menu · Ctrl+Alt+Space to suggest';
+    `Click to change model · ${SHORTCUT} to suggest`;
   statusItem.command = 'claudeSuggest.menu';
 }
 
@@ -174,7 +181,8 @@ async function limitAllowsRequest(c) {
   return true;
 }
 
-async function suggest() {
+// `refocus`: the request came from a button or menu, which took the focus from the editor.
+async function suggest(refocus) {
   const editor = vscode.window.activeTextEditor;
   if (!editor) return;
   if (running) {
@@ -188,7 +196,7 @@ async function suggest() {
   const key = crypto.createHash('sha1').update(`${c.model}\0${doc.uri.toString()}\0${prefix}\0${suffix}`).digest('hex');
 
   const cached = cache.get(key);
-  if (cached) return present(editor, doc, pos, cached.text, cached.model, true);
+  if (cached) return present(editor, doc, pos, cached.text, cached.model, refocus);
 
   if (!(await limitAllowsRequest(c))) return;
 
@@ -231,17 +239,24 @@ async function suggest() {
     vscode.window.showErrorMessage(explainError(e, c));
     return;
   }
-  const text = core.cleanSuggestion(parsed.text, prefix, c.maxLines);
+  const text = placeSuggestion(parsed.text, {
+    prefix,
+    suffix,
+    languageId: doc.languageId,
+    maxLines: c.maxLines,
+    tabSize: Number(editor.options.tabSize) || 4,
+    insertSpaces: editor.options.insertSpaces !== false,
+  });
   if (!text) {
     vscode.window.setStatusBarMessage('Claude Suggest: no suggestion for this spot', 3000);
     return;
   }
   cache.set(key, { text, model: c.model });
   if (cache.size > 50) cache.delete(cache.keys().next().value);
-  return present(editor, doc, pos, text, c.model, false);
+  return present(editor, doc, pos, text, c.model, refocus);
 }
 
-async function present(editor, doc, pos, text, model) {
+async function present(editor, doc, pos, text, model, refocus) {
   const active = vscode.window.activeTextEditor;
   if (!active || active.document.uri.toString() !== doc.uri.toString() || !active.selection.active.isEqual(pos)) {
     vscode.window.setStatusBarMessage('Claude Suggest: cursor moved, suggestion dropped. Trigger again to reuse it.', 4000);
@@ -253,6 +268,8 @@ async function present(editor, doc, pos, text, model) {
 
   const inlineOn = vscode.workspace.getConfiguration('editor', doc.uri).get('inlineSuggest.enabled') !== false;
   if (inlineOn) {
+    // Ghost text only shows in a focused editor. Never steal the focus after a keyboard request.
+    if (refocus) await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
     await vscode.commands.executeCommand('editor.action.inlineSuggest.trigger');
     return;
   }
@@ -305,36 +322,57 @@ const lightbulbProvider = {
 
 // ---------- model picker, menu, usage view ----------
 
-async function selectModel() {
+function modelItems(current) {
+  const items = MODELS.map((m) => ({
+    label: `${m.value === current ? '$(check)' : '$(blank)'} ${m.label}`,
+    detail: m.detail,
+    value: m.value,
+  }));
+  if (!MODELS.some((m) => m.value === current)) {
+    items.unshift({ label: `$(check) ${current}`, detail: 'Set in claudeSuggest.customModel', value: current });
+  }
+  return items;
+}
+
+async function setModel(value) {
+  if (value === cfg().model) return;
   const c = vscode.workspace.getConfiguration('claudeSuggest');
-  const current = cfg().model;
-  const items = [
-    { label: 'Haiku', value: 'haiku', detail: 'Fastest and cheapest. Good for most suggestions.' },
-    { label: 'Sonnet', value: 'sonnet', detail: 'Better on tricky logic. Uses more credit.' },
-    { label: 'Opus', value: 'opus', detail: 'Most capable, most expensive.' },
-  ].map((i) => Object.assign(i, { description: i.value === current ? 'current' : '' }));
-  const pick = await vscode.window.showQuickPick(items, { placeHolder: `Model for suggestions (now: ${modelLabel(current)})` });
-  if (!pick) return;
-  await c.update('customModel', '', vscode.ConfigurationTarget.Global);
-  await c.update('model', pick.value, vscode.ConfigurationTarget.Global);
+  // A project can have its own value, which wins over the user setting: change the one in effect.
+  const update = (key, v) => {
+    const own = (c.inspect(key) || {}).workspaceValue !== undefined;
+    return c.update(key, v, own ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global);
+  };
+  await update('customModel', '');
+  await update('model', value);
   refreshStatus();
+}
+
+async function selectModel() {
+  const current = cfg().model;
+  const pick = await vscode.window.showQuickPick(modelItems(current), {
+    placeHolder: `Model for suggestions (now: ${modelLabel(current)})`,
+  });
+  if (pick) await setModel(pick.value);
 }
 
 async function menu() {
   const c = cfg();
+  const section = (label) => ({ label, kind: vscode.QuickPickItemKind.Separator });
   const pick = await vscode.window.showQuickPick(
     [
-      { label: '$(sparkle) Suggest code here', id: 'suggest', description: 'Ctrl+Alt+Space' },
-      { label: '$(symbol-enum) Switch model', id: 'model', description: `now: ${modelLabel(c.model)}` },
+      section('Model'),
+      ...modelItems(c.model),
+      section('More'),
+      { label: '$(sparkle) Suggest code here', id: 'suggest', description: SHORTCUT },
       { label: '$(graph) Show usage', id: 'usage' },
       { label: `$(lightbulb) ${c.showLightbulb ? 'Hide' : 'Show'} lightbulb`, id: 'bulb' },
       { label: '$(gear) Settings', id: 'settings' },
     ],
-    { placeHolder: 'Claude Suggest' }
+    { placeHolder: `Claude Suggest (model now: ${modelLabel(c.model)})` }
   );
   if (!pick) return;
-  if (pick.id === 'suggest') return suggest();
-  if (pick.id === 'model') return selectModel();
+  if (pick.value) return setModel(pick.value);
+  if (pick.id === 'suggest') return suggest(true);
   if (pick.id === 'usage') return showUsage();
   if (pick.id === 'bulb') {
     return vscode.workspace
@@ -423,7 +461,7 @@ function activate(context) {
   context.subscriptions.push(
     log,
     statusItem,
-    reg('claudeSuggest.suggest', suggest),
+    reg('claudeSuggest.suggest', (uri) => suggest(uri !== undefined)), // VS Code passes the file only from buttons and menus
     reg('claudeSuggest.cancel', () => running && running.cancel()),
     reg('claudeSuggest.selectModel', selectModel),
     reg('claudeSuggest.showUsage', showUsage),
@@ -437,6 +475,7 @@ function activate(context) {
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('claudeSuggest')) {
         useMinimalArgs = false;
+        cache.clear();
         refreshStatus();
       }
     }),
