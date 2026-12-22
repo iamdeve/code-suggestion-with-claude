@@ -1,0 +1,5 @@
+test/**
+.vscodeignore
+*.vsix
+_project/**
+.claude/**

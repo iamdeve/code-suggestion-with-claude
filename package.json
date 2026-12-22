@@ -1,0 +1,150 @@
+{
+  "name": "claude-suggest",
+  "displayName": "Claude Suggest (on demand)",
+  "description": "On-demand inline code suggestions through your local Claude Code CLI and Claude subscription. No API key. Nothing is sent until you ask.",
+  "version": "0.1.0",
+  "publisher": "yamin",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "claudeSuggest.suggest",
+        "title": "Claude Suggest: Suggest Code Here"
+      },
+      {
+        "command": "claudeSuggest.cancel",
+        "title": "Claude Suggest: Cancel Running Request"
+      },
+      {
+        "command": "claudeSuggest.selectModel",
+        "title": "Claude Suggest: Select Model"
+      },
+      {
+        "command": "claudeSuggest.showUsage",
+        "title": "Claude Suggest: Show Usage"
+      },
+      {
+        "command": "claudeSuggest.resetUsage",
+        "title": "Claude Suggest: Reset Usage Data"
+      },
+      {
+        "command": "claudeSuggest.menu",
+        "title": "Claude Suggest: Open Menu"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "claudeSuggest.suggest",
+        "key": "ctrl+alt+space",
+        "when": "editorTextFocus && !editorReadonly"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "claudeSuggest.suggest",
+          "group": "1_modification",
+          "when": "editorTextFocus && !editorReadonly"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Claude Suggest",
+      "properties": {
+        "claudeSuggest.model": {
+          "type": "string",
+          "enum": [
+            "haiku",
+            "sonnet",
+            "opus"
+          ],
+          "enumDescriptions": [
+            "Fastest and cheapest. Best for line and small-function completions.",
+            "Stronger on tricky logic. Uses more of your credit.",
+            "Most capable and most expensive. Rarely worth it for suggestions."
+          ],
+          "default": "haiku",
+          "description": "Model used for suggestions."
+        },
+        "claudeSuggest.customModel": {
+          "type": "string",
+          "default": "",
+          "description": "Optional full model name. When set, it overrides the model setting."
+        },
+        "claudeSuggest.effort": {
+          "type": "string",
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "default"
+          ],
+          "default": "low",
+          "description": "Reasoning effort passed to the CLI. Low is faster and cheaper. 'default' leaves it to the CLI."
+        },
+        "claudeSuggest.linesBefore": {
+          "type": "number",
+          "default": 60,
+          "minimum": 5,
+          "maximum": 400,
+          "description": "Lines of code above the cursor sent as context."
+        },
+        "claudeSuggest.linesAfter": {
+          "type": "number",
+          "default": 20,
+          "minimum": 0,
+          "maximum": 200,
+          "description": "Lines of code below the cursor sent as context."
+        },
+        "claudeSuggest.maxSuggestionLines": {
+          "type": "number",
+          "default": 15,
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Longest suggestion to accept, in lines. Longer answers are cut."
+        },
+        "claudeSuggest.showLightbulb": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show a lightbulb action on the current line to request a suggestion."
+        },
+        "claudeSuggest.monthlyLimitUsd": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "description": "Estimated monthly spend at which the extension stops and asks before continuing. 0 turns the limit off."
+        },
+        "claudeSuggest.cliPath": {
+          "type": "string",
+          "default": "claude",
+          "description": "Path to the Claude Code CLI. Set a full path if VS Code cannot find 'claude'."
+        },
+        "claudeSuggest.timeoutSeconds": {
+          "type": "number",
+          "default": 45,
+          "minimum": 5,
+          "maximum": 300,
+          "description": "Give up on a request after this many seconds."
+        },
+        "claudeSuggest.subscriptionOnly": {
+          "type": "boolean",
+          "default": true,
+          "description": "Hide ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN from the CLI so requests use your Claude subscription login and never an API key."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node test/run.js"
+  }
+}
