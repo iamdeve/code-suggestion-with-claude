@@ -67,7 +67,9 @@ Only when you ask for a suggestion:
 - The file name, its language, and the lines around the cursor (`linesBefore`, `linesAfter`), exactly as written.
 - With `claudeSuggest.widerContext` on, in JavaScript, TypeScript and Python: import lines, names and signatures from the
   rest of the file, and the names it imports from project files (at most 8 files, 5,000 characters in all).
-  Values of variables and defaults are left out. Type definitions are sent with their fields.
+  Type definitions are sent with their fields. Values of variables and defaults are left out as far as possible: the
+  names are found by a text scan, so unfinished or unusual code can occasionally let a value through. Turn the setting
+  off if that matters for your project.
 
 Imported files are read only inside the open folder, and never from `node_modules`, hidden files or folders such as `.env`,
 or files that are not code. Import shortcuts such as `@/lib/x` are read from `tsconfig.json` or `jsconfig.json`.

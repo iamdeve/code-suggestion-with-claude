@@ -123,7 +123,7 @@
         "claudeSuggest.widerContext": {
           "type": "boolean",
           "default": true,
-          "description": "Also send names and signatures (never values) from the rest of the file and from the project files it imports. JavaScript, TypeScript and Python."
+          "description": "Also send names and signatures from the rest of the file and from the project files it imports. Values are left out as far as possible, see the README. JavaScript, TypeScript and Python."
         },
         "claudeSuggest.maxSuggestionLines": {
           "type": "number",
