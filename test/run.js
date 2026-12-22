@@ -10,6 +10,8 @@ const Module = require('module');
 const core = require('../lib/core');
 const { runClaude, quoteForCmd } = require('../lib/cli');
 const { cursorSpot, placeSuggestion } = require('../lib/place');
+const { scan, render } = require('../lib/outline');
+const { collectNames } = require('../lib/context');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-suggest-test-'));
 let passed = 0;
@@ -26,7 +28,7 @@ let input = '';
 process.stdin.on('data', d => input += d);
 process.stdin.on('end', () => {
   fs = require('fs');
-  fs.appendFileSync(${JSON.stringify(path.join(tmp, 'calls.log'))}, JSON.stringify({ args, env: { key: process.env.ANTHROPIC_API_KEY || null } }) + '\\n');
+  fs.appendFileSync(${JSON.stringify(path.join(tmp, 'calls.log'))}, JSON.stringify({ args, input, env: { key: process.env.ANTHROPIC_API_KEY || null } }) + '\\n');
   const mode = process.env.FAKE_MODE || 'ok';
   if (mode === 'slow') return setTimeout(() => {}, 60000);
   if (mode === 'oldcli' && args.includes('--tools')) { console.error("error: unknown option '--tools'"); process.exit(1); }
@@ -229,6 +231,373 @@ test('place: an answer that finishes the comment', () => {
   same('// sum|', '// sum of a and b\nconst s = a + b;', '// sum of a and b\nconst s = a + b;');
 });
 
+// ---- names from outside the lines shown ----
+const outline = (text, lang = 'typescript') => scan(text, lang).items.filter((i) => !i.block).map((i) => render(i));
+
+test('outline: JavaScript and TypeScript signatures', () => {
+  assert.deepStrictEqual(outline('export async function load(id, { limit = 10, all } = {}) {\n  const inner = 1;\n}\n'), ['async function load(id, { limit = …, all } = …)']);
+  assert.deepStrictEqual(outline('export const pay = async (a: number, b?: string): Promise<void> => {};\n'), ['const pay = async (a: number, b?: string): Promise<void> => …']);
+  assert.deepStrictEqual(outline('const [open, setOpen] = useState(false);\nlet total: number = 4;\n'), ['const [open, setOpen]', 'let total: number']);
+  assert.deepStrictEqual(outline("type Status = 'draft' | 'sent';\ntype Id =\n  | string\n  | number;\nconst after = 1;\n"), ["type Status = 'draft' | 'sent'", 'type Id = | string | number', 'const after']);
+  assert.deepStrictEqual(outline('export interface A {\n  id: string // the id\n  tags: string[]\n}\n'), ['interface A { id: string; tags: string[] }']);
+  assert.deepStrictEqual(outline("export enum Level { Low = 'l', High = 'h' }\n"), ['enum Level { Low, High }']);
+  assert.deepStrictEqual(outline('const api = {\n  get(id) { return id; },\n  list: async (page) => [],\n  size: 3,\n};\n'), ['const api = { get(id), async list(page), size }']);
+  assert.deepStrictEqual(outline('for (const x of y) {}\nif (a) { const hidden = 1; }\n'), []);
+});
+
+test('outline: classes', () => {
+  assert.deepStrictEqual(
+    outline('@Injectable()\nexport class Cart<T> extends Base {\n  private items: T[] = [];\n  static of(a) { return a; }\n  constructor(private db: Db) { super(); this.size = 0; }\n  get total(): number { return 1; }\n  add = (x: T) => { this.items.push(x); };\n}\n'),
+    ['class Cart<T> extends Base { items: T[]; static of(a); total: number; add(x: T); size }']
+  );
+});
+
+test('outline: text that looks like code is ignored', () => {
+  assert.deepStrictEqual(outline("// function a() {}\n/* class B { */\nconst s = 'function c() {';\nconst t = `${x ? `}` : '{'} class D {`;\nconst r = /[/{'\"]/g;\nfunction real() {}\n"), ['const s', 'const t', 'const r', 'function real()']);
+  assert.deepStrictEqual(outline("const V = () => <p>Don't stop</p>;\nfunction next(a) {}\n", 'javascriptreact'), ['const V = () => …', 'function next(a)']);
+});
+
+test('outline: Python', () => {
+  assert.deepStrictEqual(
+    outline('LIMIT = 5\n\n\n@dataclass\nclass Order(Base):\n    \"\"\"class Fake:\"\"\"\n    ref: str\n    paid: bool = False\n\n    def __init__(self, db, x=1):\n        self.db = db\n\n    async def one(self, ref: str = "a") -> Order | None:\n        local = 1\n\n\ndef tax(\n    amount,\n    region="uk",\n):\n    return 1\n', 'python'),
+    ['LIMIT', 'class Order(db, x = …) { ref: str; paid: bool; db; async def one(self, ref: str = …) -> Order | None }', 'def tax(amount, region = …)']
+  );
+  assert.deepStrictEqual(outline('x = foo(\n\ndef after(a):\n    pass\n', 'python'), ['x', 'def after(a)']);
+});
+
+test('outline: values never come out', () => {
+  const js = "const KEY = 'SECRET1';\nexport const cfg = { key: 'SECRET2', n: 41414 };\nfunction f(a = 'SECRET3', { b = `SECRET4` } = { b: 'SECRET5' }) {}\nclass C { token = 'SECRET6'; pin: string = 'SECRET7'; m(x = 'SECRET8') { this.k = 'SECRET9'; } }\nenum E { A = 'SECRET10', B = 41414 }\nconst g = (z = 'SECRET11') => 41414; // SECRET12\nlet u = \"SECRET13\", v = 'SECRET14'\n";
+  const py = "KEY = 'SECRET1'\nPIN: str = \"SECRET2\"\nclass C(Base, meta='SECRET3'):\n    token = '''SECRET4'''\n    def __init__(self, a='SECRET5'):\n        self.k = 'SECRET6'\ndef f(a: str = 'SECRET7', b=41414): # SECRET8\n    pass\n";
+  for (const [text, lang] of [[js, 'typescript'], [js, 'javascript'], [py, 'python']]) {
+    const out = outline(text, lang).join('\n');
+    assert.ok(!/SECRET|41414/.test(out), out);
+    assert.ok(/KEY/.test(out));
+  }
+  const all = (text, lang) => [...scan(text, lang).imports.map((i) => i.text), ...outline(text, lang)].join('\n');
+  const cases = [
+    ["const { key = 'SECRET', port = 41414 } = require('./config');", 'javascript', "const { key, port } = require('./config')"],
+    ["const { a: b = pick(41414, SECRET), c = [1, 41414] } = await import('./config');", 'javascript', "const { a: b, c } = await import('./config')"],
+    ['import os; PIN = [41414, SECRET]\nfrom a import b; PIN = 41414', 'python', 'import os\nfrom a import b'],
+    ["type Status =\n\nconst KEY = 'SECRET';", 'typescript', 'type Status =\nconst KEY'],
+    ["type Status =\nconst KEY = 'SECRET';", 'typescript', 'type Status =\nconst KEY'],
+    ["type Status = 'a' |\nexport const KEY = 'SECRET';", 'typescript', "type Status = 'a' |\nconst KEY"],
+    ["type Status =\nlogin('SECRET');", 'typescript', 'type Status ='],
+    ["type Status =\nmodule.exports = { key: 'SECRET' };", 'typescript', 'type Status ='],
+    ["let mode:\n\nlogin('SECRET');", 'typescript', 'let mode'],
+    ["function f(a: Array<number>=[41414], b: Set<'x'>='SECRET') {}", 'typescript', "function f(a: Array<number> = …, b: Set<'x'> = …)"],
+    ["function f(m = new Map<string, 'SECRET'>(), b = 2, c = 1 < 2, d) {}", 'typescript', 'function f(m = …, b = …, c = …, d)'],
+    ["function f({ mode: m = 'SECRET', 'SECRET-key': k }: P, cb = (x, y) => 'SECRET') {}", 'typescript', 'function f({ mode: m = …, …: k }: P, cb = …)'],
+    ["class A { list(@Query('SECRET', new Pipe(41414)) page: 'a' | 'b' = 'SECRET', @Body() b: B) {} }", 'typescript', "class A { list(@Query(…) page: 'a' | 'b' = …, @Body() b: B) }"],
+    ["class A extends make('SECRET')<'a'> {}", 'typescript', "class A extends make(…)<'a'>"],
+    ["class A {\n  a =\n    call(x ? y : 'SECRET');\n  b = c ?\n    call(x) : 'SECRET';\n  d = (x) =>\n    call(41414);\n  e = 1;\n}", 'typescript', 'class A { a; b; d(x); e }'],
+    ["function f(a: Array<number = ['SECRET'], b> = 1) {}", 'typescript', 'function f(a: Array<number = …, b> = …)'],
+    ["function f(): { login('SECRET'); }\n;[1].map(x)", 'typescript', 'function f()'],
+    ["def f(a, key=lambda x, y: 'SECRET', z: str='SECRET'):\n    pass", 'python', 'def f(a, key = …, z: str = …)'],
+    ["def f(q: Annotated[str, Query(default='SECRET')], n: Annotated[int, Field(41414)] = 41414) -> Annotated[int, Field('SECRET')]:\n    pass", 'python', 'def f(q: Annotated[str, Query(…)], n: Annotated[int, Field(…)] = …) -> Annotated[int, Field(…)]'],
+    ["def f(a) -> dict: return {'SECRET':\n 41414}", 'python', 'def f(a) -> dict'],
+    ["class A(make('SECRET'), key=41414):\n    n: Annotated[int, Field(default='SECRET')] = 41414", 'python', 'class A(make(…), key = …) { n: Annotated[int, Field(…)] }'],
+    ["try: x()\nexcept: 'SECRET'", 'python', ''],
+  ];
+  for (const [text, lang, want] of cases) {
+    assert.ok(!/SECRET|41414/.test(want));
+    assert.strictEqual(all(text, lang), want);
+  }
+});
+
+test('outline: a function body is never part of the return type', () => {
+  const body = "{\n  const limit = 41414;\n  return call('SECRET', limit > 3);\n}";
+  for (const type of ['Promise<User>', 'Map<string, User[]>', 'Array<Array<string>>', '{ ok: boolean }', '{ ok: boolean }[]', 'User | { id: string }', "'a' | 'b'", 'Promise<{ ok: boolean }>', '() => { ok: boolean }', '() => Promise<void>', 'x is User', '[A, B]']) {
+    assert.deepStrictEqual(outline(`export async function load(id: string): ${type} ${body}\nfunction next(a) {}\n`), [`async function load(id: string): ${type}`, 'function next(a)']);
+    assert.deepStrictEqual(outline(`class A {\n  list(): ${type} ${body}\n  after(b) {}\n}\n`), [`class A { list(): ${type}; after(b) }`]);
+    assert.deepStrictEqual(outline(`const f = function (a): ${type} ${body};\n`), [`const f = (a): ${type} => …`]);
+  }
+  // No body: declarations and overloads.
+  assert.deepStrictEqual(outline('declare function f(a): { ok: boolean };\nfunction g(): Promise<User>;\n'), ['function f(a): { ok: boolean }', 'function g(): Promise<User>']);
+  // The return type is still being typed.
+  for (const type of ['', ' Promise<', ' User |', ' () =>']) {
+    for (const end of ['\n', ';\n']) {
+      const out = outline(`function load(id):${type} ${body}${end}function next(a): Promise<void> {}\n`);
+      assert.ok(!/SECRET|41414|limit/.test(out.join()), out.join('\n'));
+      assert.strictEqual(out[out.length - 1], 'function next(a): Promise<void>');
+    }
+  }
+});
+
+test('outline: import lines', () => {
+  const lines = (text, lang = 'typescript') => scan(text, lang).imports.map((i) => i.text);
+  for (const line of ["import A from 'a'", "import $ from 'jquery'", "import type { B } from './b'", "import type C from 'c'", "import D, { e as f, g } from 'd'", "import * as h from 'h'", "import I, * as j from 'i'", "import type from 't'", "const k = require('k')", "let { l, m: n } = await import('l')"]) {
+    assert.deepStrictEqual(lines(`${line};\n`), [line]);
+  }
+  assert.deepStrictEqual(lines("import {\n  a, // SECRET\n  type B,\n} from\n  './x';"), ["import { a, B } from './x'"]);
+  assert.deepStrictEqual(lines("import{a}from'x'\nimport b,{c}from'y'"), ["import { a } from 'x'", "import b, { c } from 'y'"]);
+  const spec = scan("const { a = 'SECRET' } = require('./x');", 'javascript').imports[0].spec;
+  assert.strictEqual(spec, './x');
+  assert.deepStrictEqual(lines('import a.b as c, d\nfrom ..e import (\n    f as g,  # SECRET\n    h,\n)\nfrom i import *\n', 'python'), ['import a.b as c, d', 'import a.b as c, d', 'from ..e import f as g, h', 'from i import *']);
+});
+
+test('outline: unfinished code above a long comment is read in linear time', () => {
+  const js = ['import us', 'import type us', 'import us,', 'import { a }', 'import * as us', 'import', 'export', 'export type', 'export { a }', 'export default us', 'module.exports =', 'const { a } =', 'const a = require(', 'const a = await', 'type us', 'type Us =', 'function', 'function us', 'class us', 'let us', 'let us:', 'exports.us', 'const f = async', 'class A { get', 'class A { a:', 'function f(a'];
+  const py = ['import us', 'from us', 'from us import', 'from us import (', 'def us', 'class us', 'us', 'us:', 'def f(a) ->'];
+  for (const [list, lang, comment] of [[js, 'typescript', `/* ${'x'.repeat(100000)} */ y`], [js, 'typescript', `\n/**\n${' * An ordinary line of text about the module.\n'.repeat(2000)} */\nz`], [py, 'python', `# ${'x'.repeat(100000)}\ny`], [py, 'python', `""" ${'x'.repeat(100000)} """ y`]]) {
+    for (const start of list) {
+      const from = Date.now();
+      scan(`${start} ${comment}`, lang);
+      assert.ok(Date.now() - from < 5000, `${start}: ${Date.now() - from} ms`);
+    }
+  }
+});
+
+test('outline: getters and properties are fields', () => {
+  assert.deepStrictEqual(outline('class A {\n  set a(v: string) {}\n  get a(): string { return 1; }\n  static get b() { return 1; }\n  set c(v: number) {}\n  get(id) {}\n  set(id, v) {}\n}\n'), ['class A { a: string; static b; c: number; get(id); set(id, v) }']);
+  assert.deepStrictEqual(
+    outline('class A:\n    @property\n    def total(self) -> int:\n        return 1\n\n    @total.setter\n    def total(self, v):\n        pass\n\n    @functools.cached_property\n    def rows(self):\n        pass\n\n    @staticmethod\n    def make(x):\n        pass\n\n    def after(self):\n        pass\n', 'python'),
+    ['class A { total: int; rows; def make(x); def after(self) }']
+  );
+});
+
+test('outline: literal types keep their text', () => {
+  assert.deepStrictEqual(outline("function setMode(mode: 'light' | 'dark' = 'SECRET', o: { a: 'x  )' }, on: (e: 'up') => void): 'ok' | '' {}\n"), ["function setMode(mode: 'light' | 'dark' = …, o: { a: 'x  )' }, on: (e: 'up') => void): 'ok' | ''"]);
+  assert.deepStrictEqual(outline("class A {\n  s: 'on' | 'off' = 'SECRET';\n  mode:\n    | 'light'\n    | 'dark' = 'SECRET';\n  go(a?: 'x', ...b: 'y'[]): Pick<User, 'id'> {}\n}\n"), ["class A { s: 'on' | 'off'; mode: | 'light' | 'dark'; go(a?: 'x', ...b: 'y'[]): Pick<User, 'id'> }"]);
+  assert.deepStrictEqual(outline("const m: Record<'a' | 'b', number> = { a: 41414 };\nconst f = (k: 'q'): 'r' => 'SECRET';\nlet h: { on(e: 'x'): void };\n"), ["const m: Record<'a' | 'b', number> = { a }", "const f = (k: 'q'): 'r' => …", "let h: { on(e: 'x'): void }"]);
+  assert.deepStrictEqual(outline('def mode(m: Literal["r", "w"] = "SECRET", u: Optional["User"] = None) -> Literal["a"]:\n    pass\nclass A:\n    k: Literal["x", "y"] = "SECRET"\n    j: Literal[\n        "p",\n    ]\n', 'python'), ['def mode(m: Literal["r", "w"] = …, u: Optional["User"] = …) -> Literal["a"]', 'class A { k: Literal["x", "y"]; j: Literal["p"] }']);
+});
+
+test('outline: defaults of type parameters stay whole', () => {
+  assert.deepStrictEqual(outline("class A<T = any, K = 'a'> extends B<T> { x: T }\nlet f: <T = string>(a: T) => void;\n"), ["class A<T = any, K = 'a'> extends B<T> { x: T }", 'let f: <T = string>(a: T) => void']);
+});
+
+test('outline: B-17 a field value on the next line gives no members and no values', () => {
+  assert.deepStrictEqual(outline("class A {\n  timeout =\n    41414;\n  logger =\n    LoggerFactory.create('x');\n  b = 1 +\n    41414;\n  c = a\n    ? call(1)\n    : other(2);\n  d: Map<string, number> =\n    new Map();\n  e = (x) =>\n    run(x);\n  re = /=/\n  items: Array<string>\n  last() {}\n}\n"), ['class A { timeout; logger; b; c; d: Map<string, number>; e(x); re; items: Array<string>; last() }']);
+});
+
+test('outline: B-18 a default is dropped whole', () => {
+  assert.deepStrictEqual(outline('def f(a, key=lambda x, y: 41414, z=1, *, k=lambda *a, b=lambda c, d: 2: 3, last):\n    pass\n', 'python'), ['def f(a, key = …, z = …, *, k = …, last)']);
+  assert.deepStrictEqual(outline('function f(m = new Map<string, number>(), a: Array<number>=[41414], b = x < 3, c = 1 << 2, d = [] as Pair<A, B>, e) {}\n'), ['function f(m = …, a: Array<number> = …, b = …, c = …, d = …, e)']);
+});
+
+test('outline: B-21 minified and badly unfinished files are read quickly', () => {
+  const lines = (n, line) => Array.from({ length: n }, (_, i) => line(i)).join('\n');
+  const slow = {
+    'minified, wrapped': ['javascript', lines(75, () => 'function a(b,c){const d={e:1,f:function(g){return g}};return d}'.repeat(60))],
+    enum: ['typescript', `enum E {\n${lines(14000, (i) => `  NAME_${i} = ${i},`)}\n}`],
+    'unclosed classes': ['javascript', 'class A {\n'.repeat(30000)],
+    'unclosed classes with methods': ['javascript', ('class A {\n' + 'x() {}\n'.repeat(120)).repeat(340)],
+    'unclosed calls': ['javascript', 'function f(\n'.repeat(25000)],
+    'unclosed Python defs': ['python', 'def f(\n'.repeat(40000)],
+    'unclosed Python imports': ['python', 'from a import (\n'.repeat(19000)],
+  };
+  for (const [name, [lang, text]] of Object.entries(slow)) {
+    const from = Date.now();
+    scan(text, lang);
+    assert.ok(Date.now() - from < 5000, `${name}: ${Date.now() - from} ms`);
+  }
+  // A minified file is skipped, an unfinished class ends at the next one.
+  assert.deepStrictEqual(scan(`function a() {}\nconst b = [${'1,'.repeat(3000)}];\n`, 'javascript').items, []);
+  assert.deepStrictEqual(outline('class A {\n  one() {}\nexport class B {\n  two() {}\n}\n').slice(0, 1), ['class A { one() }']);
+});
+
+test('outline: B-23 numbers in the heading of a class do not come out', () => {
+  assert.deepStrictEqual(outline("class A extends make('x', 41414) { x = 1 }\n"), ['class A extends make(…) { x }']);
+  assert.deepStrictEqual(outline('class A extends make({ pin: 41414 }) {}\nclass B extends lib[41414] {}\nclass C extends (x ? pick(41414) : D) {}\nclass E extends make(() => 41414) {}\nclass F extends make(true) {}\n').filter((t) => /41414|true/.test(t)), []);
+  assert.deepStrictEqual(outline('class A extends make({ pin: 41414 }) { x = 1 }\nclass B extends React.Component<{ name: string }, State> {\n  go(x) {}\n}\n'), ['class A extends make(…) { x }', 'class B extends React.Component<{ name: string }, State> { go(x) }']);
+  assert.deepStrictEqual(outline("class A<T> extends B<T[number]['id'], ['a', T]> {}\n"), ["class A<T> extends B<T[number]['id'], ['a', T]>"]);
+  assert.deepStrictEqual(outline("class A extends Mix(Base, lib.Other) {}\nclass B extends make() {}\nclass C<F extends (a: 'x') => void> extends D<F, string[]> implements G {}\n"), ['class A extends Mix(Base, lib.Other)', 'class B extends make()', "class C<F extends (a: 'x') => void> extends D<F, string[]> implements G"]);
+});
+
+test('outline: B-23 the rest of a line with an unfinished string is not read', () => {
+  const cases = [
+    ["const o = { a: 'x, SECRET, b: 1 };\nconst after = 1;\n", ['const o = { a }', 'const after']],
+    ["const o = {\n  a: 'x, SECRET, b: 41414,\n  c(d) {},\n};\nconst after = 1;\n", ['const o = { a, c(d) }', 'const after']],
+    ["const o = { a: 'x, b: 'y, SECRET' };\nconst after = 1;\n", ['const o = { a }', 'const after']],
+    ["function f(a = 'it, SECRET, b) {}\nfunction next(c) {}\n", ['function f(a = …)', 'function next(c)']],
+    ["type T = 'x; const KEY = 41414\nconst after = 1;\n", ['type T =', 'const after']],
+    ["const o = { a: 'x \\\r\n SECRET, b', c: 1 };\nconst after = 1;\n", ['const o = { a, c }', 'const after']],
+    // The brackets, comments and templates of that line still count, so the code below is read as before.
+    ["const V = () => {\n  return <p>Don't {t('SECRET')}</p>; // :)\n};\nfunction next(a) {}\n", ['const V = () => …', 'function next(a)']],
+    ["const V = () => {\n  return <p>Don't {`a\n const SECRET = '`}</p>;\n};\nfunction next(a) {}\n", ['const V = () => …', 'function next(a)']],
+  ];
+  for (const [text, want] of cases) assert.deepStrictEqual(outline(text, 'javascriptreact'), want);
+  assert.deepStrictEqual(outline('function f(a){return"b"in a}function g(c){}\n', 'javascript'), ['function f(a)', 'function g(c)']);
+  assert.deepStrictEqual(outline("def f(a='x, SECRET, b=1):\n    pass\ndef g(a='x, b='y, SECRET'):\n    pass\ndef h(a=f\"{d[\"k\"]}\", b=1):\n    pass\n", 'python'), ['def f(a = …)', 'def g(a = …)', 'def h(a = …, b = …)']);
+});
+
+test('outline: B-26 numbers in the heading of a Python class do not come out', () => {
+  assert.deepStrictEqual(outline("class A(make('x', 41414), Mix(Base2), Generic[T], n=41414):\n    pass\nclass B(make(-1.5e3, True), lib.v2.Base):\n    pass\n", 'python'), ['class A(make(…, …), Mix(Base2), Generic[T], n = …)', 'class B(make(-…, …), lib.v2.Base)']);
+});
+
+test('outline: B-27 an unfinished class heading ends before the next statement', () => {
+  const config = "const config = { apiKey: 'SECRET', port: 41414 };\n";
+  for (const heading of ['class A extends B\n\n', 'class A extends B\n', 'class A\n', 'class A extends\n', 'class A extends B<\n', 'class A implements C,\n', 'class A extends\n\n']) {
+    assert.deepStrictEqual(outline(`export ${heading}${config}`), ['const config = { apiKey, port }'], heading);
+  }
+  assert.deepStrictEqual(outline("class A extends B\nuser['x'] = { key: 'SECRET' };\n"), []);
+  const whole = ['class A extends Mix(B) implements C, D { go() }'];
+  assert.deepStrictEqual(outline('class A\n  extends\n    Mix(B)\n  // note\n  implements\n    C,\n    D\n{\n  go() {}\n}\n'), whole);
+  assert.deepStrictEqual(outline('class A extends Mix(\n  B\n) implements C\n  , D {\n  go() {}\n}\n'), ['class A extends Mix(B) implements C , D { go() }']);
+  const from = Date.now();
+  scan('class A extends B<\n'.repeat(15000), 'typescript');
+  assert.ok(Date.now() - from < 5000, `${Date.now() - from} ms`);
+});
+
+test('outline: B-29 a Python string that ends at the start of a line does not end the class', () => {
+  const text = 'class Repo:\n    QUERY = """\nselect (\n"""\n    BOTH = join("""\na\n""", """\nb\n""")\n\n    def find(self, id):\n        """\ndef fake(x):\n"""\n        return id\n\n    def save(self, row=\'a\\\nb\'):\n        pass\n\ndef other(): pass\n';
+  for (const t of [text, text.replace(/\n/g, '\r\n')]) assert.deepStrictEqual(outline(t, 'python'), ['class Repo { QUERY; BOTH; def find(self, id); def save(self, row = …) }', 'def other()']);
+});
+
+test('outline: async is kept', () => {
+  assert.deepStrictEqual(outline('const load = async (id) => {};\nconst one = async id => id;\nconst two = async function (a) {};\nconst no = (a) => a;\n', 'javascript'), ['const load = async (id) => …', 'const one = async (id) => …', 'const two = async (a) => …', 'const no = (a) => …']);
+  assert.deepStrictEqual(outline('class A {\n  async pay(id) {}\n  static async of(a) {}\n  send = async (x) => {};\n  async *rows() {}\n  async(x) {}\n}\n', 'javascript'), ['class A { async pay(id); static async of(a); async send(x); async *rows(); async(x) }']);
+  assert.deepStrictEqual(outline('exports.send = async (to) => {};\nexports.stop = (now) => {};\n', 'javascript'), ['async function send(to)', 'function stop(now)']);
+});
+
+function project(files) {
+  const root = fs.mkdtempSync(path.join(tmp, 'project-'));
+  for (const [f, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+    fs.writeFileSync(path.join(root, f), text);
+  }
+  return root;
+}
+// The whole text counts as shown, so only imported names come back.
+async function imported(files, main, options) {
+  const root = project(files);
+  const text = files[main];
+  const languageId = main.endsWith('.py') ? 'python' : 'typescript';
+  const r = await collectNames(Object.assign({ text, languageId, start: 0, cursor: text.length, end: text.length, file: path.join(root, main), root, maxMs: 5000 }, options && options(root)));
+  return r.text;
+}
+
+test('context: names above and below the lines shown, and inside the function around the cursor', async () => {
+  const pad = '  work();\n'.repeat(50);
+  const text = `import { x } from 'pkg';\nfunction first() { const no = 1; }\nfunction around(a) {\n  const early = 1;\n${pad}  \n${pad}}\nfunction last() {}\n`;
+  const cursor = text.indexOf('  \n') + 2;
+  const r = await collectNames({ text, languageId: 'javascript', start: cursor - 100, cursor, end: cursor + 100 });
+  assert.strictEqual(r.text, "In this file, outside the lines shown:\nimport { x } from 'pkg'\nfunction first()\nfunction around(a)\nconst early\nfunction last()");
+  assert.strictEqual((await collectNames({ text, languageId: 'javascript', start: 0, cursor, end: text.length })).text, '');
+  assert.strictEqual((await collectNames({ text, languageId: 'ruby', start: cursor, cursor, end: cursor })).text, '');
+});
+
+test('context: size limit keeps the nearest names', async () => {
+  const text = Array.from({ length: 2000 }, (_, i) => `function name${i}(a) {}\n`).join('');
+  const r = await collectNames({ text, languageId: 'javascript', start: text.length, cursor: text.length, end: text.length });
+  assert.ok(r.text.length <= 5000 && r.text.length > 4000, String(r.text.length));
+  assert.ok(r.text.includes('name1999(') && !r.text.includes('name0('));
+});
+
+test('context: kinds of imports', async () => {
+  const lib = 'export function one(a) {}\nexport function two(b) {}\nfunction own() {}\nexport default class Main { go(x) {} private no() {} }\n';
+  const only = async (line, extra) => (await imported(Object.assign({ 'a.ts': line, 'lib.ts': lib }, extra), 'a.ts')).split('\n').slice(1).join('\n');
+  assert.strictEqual(await only("import { one } from './lib';"), 'function one(a)');
+  assert.strictEqual(await only("import { one as uno } from './lib.js';"), 'function one(a) (imported as uno)');
+  assert.strictEqual(await only("import M, {\n  two,\n} from './lib';"), 'function two(b)\nclass Main { go(x) } (imported as M)');
+  assert.strictEqual(await only("import * as l from './lib';"), 'l: function one(a)\nl: function two(b)\nl: class Main { go(x) }');
+  assert.strictEqual(await only("const { one: uno } = require('./lib');"), 'function one(a) (imported as uno)');
+  assert.strictEqual(await only("import { one } from './dir';", { 'dir/index.ts': "export * from '../lib';" }), 'function one(a)');
+  assert.strictEqual(await only("import { uno } from './dir';", { 'dir/index.ts': "export { one as uno } from '../lib';" }), 'function one(a) (imported as uno)');
+  assert.strictEqual(await only("const s = require('./svc');", { 'svc.js': 'function send(to) {}\nmodule.exports = { send, stop(now) {} };' }), 's: function send(to)\ns: stop(now)');
+  assert.strictEqual(await only("const s = require('./svc');", { 'svc.js': 'exports.send = async (to) => {};' }), 's: async function send(to)');
+  assert.strictEqual(await only("import { gone } from './lib';\nimport x from 'react';\nimport './side.css';"), '');
+});
+
+test('context: shortcut paths', async () => {
+  const files = { 'src/app/a.ts': "import { one } from '@/lib/x';", 'src/lib/x.ts': 'export const one = (a) => a;' };
+  const want = "From '@/lib/x':\nconst one = (a) => …";
+  assert.strictEqual(await imported({ ...files, 'tsconfig.json': '{ /* c */ "compilerOptions": { "paths": { "@/*": ["./src/*"], }, }, }' }, 'src/app/a.ts'), want);
+  assert.strictEqual(await imported({ ...files, 'jsconfig.json': '{ "extends": "./base" }', 'base.json': '{ "compilerOptions": { "baseUrl": "src", "paths": { "@/*": ["*"] } } }' }, 'src/app/a.ts'), want);
+  assert.strictEqual(await imported({ ...files, 'tsconfig.json': '{ broken' }, 'src/app/a.ts'), '');
+});
+
+test('context: Python imports', async () => {
+  const files = { 'app/repo.py': 'class Repo:\n    def one(self, ref):\n        pass\n    def _no(self):\n        pass\n', 'app/__init__.py': 'from .repo import Repo\n' };
+  const only = async (line) => (await imported({ ...files, 'app/api/a.py': line }, 'app/api/a.py')).split('\n').slice(1).join('\n');
+  const repo = 'class Repo { def one(self, ref) }';
+  assert.strictEqual(await only('from ..repo import Repo\n'), repo);
+  assert.strictEqual(await only('from app.repo import (\n    Repo as R,\n)\n'), `${repo} (imported as R)`);
+  assert.strictEqual(await only('from app import Repo\n'), repo);
+  assert.strictEqual(await only('from app import repo\n'), `repo: ${repo}`);
+  assert.strictEqual(await only('import app.repo as r\n'), `r: ${repo}`);
+  assert.strictEqual(await only('import os\nfrom typing import Any\n'), '');
+});
+
+test('context: never reads outside the open folder, packages, hidden or non-code files', async () => {
+  const outside = project({ 'lib.ts': 'export function leak(a) {}' });
+  const leak = 'export function leak(a) {}';
+  const main = [
+    `import { leak } from '${outside}/lib';`,
+    `import { leak as b } from '../${path.basename(outside)}/lib';`,
+    "import { leak as c } from './node_modules/p/lib';",
+    "import { leak as d } from './.env';",
+    "import { leak as e } from './.hidden/lib';",
+    "import { leak as f } from './key.pem';",
+    "import { leak as g } from './link';",
+  ].join('\n');
+  const root = project({ 'a.ts': main, 'node_modules/p/lib.ts': leak, '.env': leak, '.env.ts': leak, '.hidden/lib.ts': leak, 'key.pem': leak });
+  fs.symlinkSync(path.join(outside, 'lib.ts'), path.join(root, 'link.ts'));
+  const r = await collectNames({ text: main, languageId: 'typescript', start: 0, cursor: 0, end: main.length, file: path.join(root, 'a.ts'), root, maxMs: 5000 });
+  assert.strictEqual(r.text, '');
+});
+
+test('context: B-19 at most 8 project files are read', async () => {
+  const count = async (files, main) => {
+    const read = new Set();
+    const { readFile } = fs.promises;
+    fs.promises.readFile = (f, ...rest) => (/\.(?:ts|py)$/.test(f) && read.add(f), readFile(f, ...rest));
+    try {
+      return [await imported(files, main), read.size];
+    } finally {
+      fs.promises.readFile = readFile;
+    }
+  };
+  const many = (n, make) => Object.fromEntries(Array.from({ length: n }, (_, i) => make(i)));
+  const nums = Array.from({ length: 30 }, (_, i) => i);
+  const [py, pyRead] = await count({ 'a.py': `from app.routes import ${nums.map((i) => `mod_${i}`).join(', ')}\n`, 'app/routes/__init__.py': '', ...many(30, (i) => [`app/routes/mod_${i}.py`, `def go${i}(a):\n    pass\n`]) }, 'a.py');
+  assert.ok(pyRead <= 8 && py.includes('mod_0: def go0(a)'), `${pyRead} ${py}`);
+  // Names passed on by index files count too, tsconfig.json does not; the names used in the text go first.
+  const main = `${nums.map((i) => `import { n${i} } from '@/m${i}';`).join('\n')}\nn29();\n`;
+  const [ts, tsRead] = await count({ 'a.ts': main, 'tsconfig.json': '{ "compilerOptions": { "paths": { "@/*": ["./*"] } } }', ...many(30, (i) => [`m${i}.ts`, `export function n${i}(a) {}`]) }, 'a.ts');
+  assert.ok(tsRead === 8 && ts.includes('function n29(a)') && ts.includes('function n6(a)'), `${tsRead} ${ts}`);
+  const [passed, passedRead] = await count({ 'a.ts': "import { x } from './index';", 'index.ts': nums.map((i) => `export * from './p${i}';`).join('\n'), ...many(30, (i) => [`p${i}.ts`, i === 5 ? 'export const x = (a) => a;' : '']) }, 'a.ts');
+  assert.ok(passedRead <= 8 && passed.includes('const x = (a) => …'), `${passedRead} ${passed}`);
+});
+
+test('context: B-20 the text never passes 5,000 characters, and lines stay whole', async () => {
+  const long = 'x'.repeat(110);
+  const nums = Array.from({ length: 60 }, (_, i) => i);
+  for (const ext of ['py', 'ts']) {
+    const main = nums.map((i) => (ext === 'py' ? `from ${long}${long}_${i} import n${i}` : `import { n${i} } from './${long}${long}_${i}';`)).join('\n');
+    const own = nums.map((i) => (ext === 'py' ? `def own_${long}_${i}(a):\n    pass` : `function own_${long}_${i}(a) {}`)).join('\n');
+    const files = Object.fromEntries(nums.map((i) => [`${long}${long}_${i}.${ext}`, nums.map((k) => (ext === 'py' ? `def n${i}(${long}${k}):\n    pass` : `export function n${i}(${long}${k}) {}`)).join('\n')]));
+    const text = `${main}\n${own}\n`;
+    const out = await imported({ [`a.${ext}`]: text, ...files }, `a.${ext}`, () => ({ start: text.length, cursor: text.length, end: text.length }));
+    assert.ok(out.length <= 5000 && out.length > 4000, String(out.length));
+    for (const line of out.split('\n')) assert.ok(/^(?:From '.*':|In this file, .*:|.*\)|import .*'|from .* n\d+)$/.test(line), line);
+    assert.ok(!/:\n(?:From|In this)/.test(out) && !out.endsWith(':'), 'no header without names');
+  }
+});
+
+test('context: B-22 one member of a required file', async () => {
+  const svc = { 'svc.js': 'exports.send = async (to) => {};\nexports.stop = (now) => {};\n', 'all.js': 'function send(to) {}\nfunction stop(now) {}\nmodule.exports = { send, stop };\n' };
+  const only = async (line) => (await imported(Object.assign({ 'a.ts': line }, svc), 'a.ts')).split('\n').slice(1).join('\n');
+  assert.strictEqual(await only("const send = require('./svc').send;"), 'async function send(to)');
+  assert.strictEqual(await only("const post = require('./all').send;"), 'function send(to) (imported as post)');
+  for (const line of ["const x = require('./svc').gone;", "const x = require('./svc').send(1);", "const x = require('./svc')(41414);", "const x = require('./svc').a.send;", "const { to } = require('./svc').send;"]) assert.strictEqual(await only(line), '');
+  const text = (line) => scan(line, 'javascript').imports[0].text;
+  assert.strictEqual(text("const a = require('./svc').send;"), "const a = require('./svc').send");
+  assert.strictEqual(text("const a = require('./svc').make('SECRET');"), "const a = require('./svc').make(…)");
+});
+
+test('context: unsaved text of an imported file wins, a slow disk is not waited for', async () => {
+  const files = { 'a.ts': "import { one } from './lib';", 'lib.ts': 'export function one(old) {}' };
+  assert.strictEqual(await imported(files, 'a.ts', () => ({ openText: (f) => (f.endsWith('lib.ts') ? 'export function one(fresh) {}' : undefined) })), "From './lib':\nfunction one(fresh)");
+  const stat = fs.promises.stat;
+  fs.promises.stat = () => new Promise(() => {});
+  try {
+    assert.strictEqual(await imported(files, 'a.ts', () => ({ maxMs: 20 })), '');
+  } finally {
+    fs.promises.stat = stat;
+  }
+});
+
 test('usage store: add, totals, prune, money', () => {
   const s = { days: {} };
   core.addRequest(s, '2026-11-16', 'haiku', { inputTokens: 100, outputTokens: 10, costUsd: 0.001 });
@@ -310,6 +679,8 @@ function makeVscode(state) {
         update: async (k, v, target) => { state.settings[k] = v; state.updates.push([k, v, target]); },
       }),
       onDidChangeConfiguration: () => ({ dispose() {} }),
+      getWorkspaceFolder: () => (state.folder ? { uri: { fsPath: state.folder } } : undefined),
+      textDocuments: state.openDocs,
     },
     window: {
       get activeTextEditor() { return state.editor; },
@@ -351,7 +722,7 @@ function makeDoc(vs, text, uri) {
 async function withExtension(mode, fn, settings) {
   const state = {
     settings: Object.assign({ model: 'haiku', cliPath: fake, timeoutSeconds: 5, subscriptionOnly: true, effort: 'low' }, settings),
-    editorSettings: {}, workspaceSettings: {}, updates: [], log: [], messages: [], errors: [], warnings: [], executed: [], global: {},
+    editorSettings: {}, workspaceSettings: {}, updates: [], log: [], messages: [], errors: [], warnings: [], executed: [], global: {}, openDocs: [],
   };
   const vs = makeVscode(state);
   const origLoad = Module._load;
@@ -415,6 +786,51 @@ test('flow: nothing is sent until asked, then suggest → ghost text → accept'
     assert.strictEqual(calls().length, before + 1);
     assert.strictEqual(todays(state).requests, 1);
     assert.ok(state.status.text.includes('Haiku'));
+  });
+});
+
+test('flow: names from imported files are sent, can be switched off, and are part of the cache', async () => {
+  const text = "const { rate } = require('./rates');\nfunction sum(a, b) {\n  \n}\n";
+  const root = project({ 'sum.js': text, 'rates.js': "function rate(region, year = 'SECRET') {}\nmodule.exports = { rate };\n" });
+  for (const widerContext of [undefined, false]) {
+    await withExtension('ok', async ({ state, vs, run }) => {
+      const doc = makeDoc(vs, text, `file://${root}/sum.js`);
+      doc.uri.scheme = 'file';
+      doc.uri.fsPath = path.join(root, 'sum.js');
+      state.folder = root;
+      state.editor.document = doc;
+      state.editor.selection.active = new vs.Position(2, 2);
+      const before = calls().length;
+      await run('claudeSuggest.suggest');
+      const sent = calls()[calls().length - 1].input;
+      assert.strictEqual(sent.includes('function rate(region, year = …)'), widerContext !== false, sent);
+      assert.ok(!sent.includes('SECRET') && !state.log.join().includes('rate('));
+      if (widerContext === false) {
+        const lines = text.split('\n');
+        const prefix = lines.slice(0, 2).join('\n') + '\n  ';
+        assert.strictEqual(sent, core.buildPrompt({ fileName: 'sum.js', languageId: 'javascript', prefix, suffix: '\n}\n', maxLines: 15 }));
+        return;
+      }
+      await run('claudeSuggest.suggest');
+      assert.strictEqual(calls().length, before + 1, 'same names: served from the cache');
+      const file = path.join(root, 'rates.js');
+      state.openDocs.push({ isDirty: true, uri: { fsPath: file }, getText: () => 'function rate(changed) {}\nmodule.exports = { rate };\n' });
+      await run('claudeSuggest.suggest');
+      assert.strictEqual(calls().length, before + 2, 'the imported file changed: asked again');
+      assert.ok(calls()[calls().length - 1].input.includes('function rate(changed)'));
+    }, { widerContext });
+  }
+});
+
+test('flow: cancel while names are being read', async () => {
+  await withExtension('ok', async ({ state, run }) => {
+    const before = calls().length;
+    const p = run('claudeSuggest.suggest');
+    run('claudeSuggest.cancel');
+    await p;
+    assert.strictEqual(calls().length, before);
+    assert.ok(state.messages.some((m) => /cancelled/.test(m)));
+    assert.ok(!/working/.test(state.status.tooltip));
   });
 });
 

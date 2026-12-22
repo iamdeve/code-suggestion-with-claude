@@ -52,12 +52,26 @@ Your real balance is on your Claude account's usage page.
 | `claudeSuggest.effort` | `low` | Reasoning effort passed to the CLI |
 | `claudeSuggest.linesBefore` | 60 | Lines above the cursor sent as context |
 | `claudeSuggest.linesAfter` | 20 | Lines below the cursor sent as context |
+| `claudeSuggest.widerContext` | true | Also send names from the rest of the file and from imported project files, see below |
 | `claudeSuggest.maxSuggestionLines` | 15 | Longest suggestion kept |
 | `claudeSuggest.showLightbulb` | true | Show the lightbulb action |
 | `claudeSuggest.monthlyLimitUsd` | 0 | Monthly limit on estimated cost, 0 = off |
 | `claudeSuggest.cliPath` | `claude` | Path to the CLI if VS Code cannot find it |
 | `claudeSuggest.timeoutSeconds` | 45 | Give up after this long |
 | `claudeSuggest.subscriptionOnly` | true | Hide API key variables from the CLI so only the subscription login is used |
+
+## What is sent
+
+Only when you ask for a suggestion:
+
+- The file name, its language, and the lines around the cursor (`linesBefore`, `linesAfter`), exactly as written.
+- With `claudeSuggest.widerContext` on, in JavaScript, TypeScript and Python: import lines, names and signatures from the
+  rest of the file, and the names it imports from project files (at most 8 files, 5,000 characters in all).
+  Values of variables and defaults are left out. Type definitions are sent with their fields.
+
+Imported files are read only inside the open folder, and never from `node_modules`, hidden files or folders such as `.env`,
+or files that are not code. Import shortcuts such as `@/lib/x` are read from `tsconfig.json` or `jsconfig.json`.
+The Output panel shows how many names were added, not the names.
 
 ## Personal Claude settings
 
@@ -68,6 +82,7 @@ Values set only in `~/.claude/settings.json`, such as a proxy, therefore do not 
 
 - `npm test`: no network, uses a fake CLI.
 - `npm run test:live [haiku|sonnet|opus]`: real requests at typical cursor positions, uses your subscription.
+- `npm run test:live-context [haiku|sonnet|opus] [runs]`: real requests where the right name is outside the lines around the cursor.
 
 ## Troubleshooting
 

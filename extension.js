@@ -5,6 +5,7 @@ const path = require('path');
 const crypto = require('crypto');
 const core = require('./lib/core');
 const { runClaude } = require('./lib/cli');
+const { collectNames } = require('./lib/context');
 const { placeSuggestion } = require('./lib/place');
 
 const STORE_KEY = 'claudeSuggest.usage.v1';
@@ -36,6 +37,7 @@ function cfg() {
     linesBefore: c.get('linesBefore') || 60,
     linesAfter: c.get('linesAfter') ?? 20,
     maxLines: c.get('maxSuggestionLines') || 15,
+    widerContext: c.get('widerContext') !== false,
     showLightbulb: c.get('showLightbulb') !== false,
     monthlyLimitUsd: Number(c.get('monthlyLimitUsd')) || 0,
     cliPath: String(c.get('cliPath') || 'claude').trim() || 'claude',
@@ -90,6 +92,30 @@ function getContext(doc, pos, linesBefore, linesAfter) {
   const prefix = doc.getText(new vscode.Range(new vscode.Position(startLine, 0), pos));
   const suffix = doc.getText(new vscode.Range(pos, doc.lineAt(endLine).range.end));
   return { prefix, suffix };
+}
+
+// Names from the rest of the file and from the project files it imports. Never fails: '' when there is nothing.
+async function getExtra(doc, pos, prefix, suffix) {
+  try {
+    const cursor = doc.getText(new vscode.Range(new vscode.Position(0, 0), pos)).length;
+    const folder = doc.uri.scheme === 'file' && vscode.workspace.getWorkspaceFolder(doc.uri);
+    const open = new Map(vscode.workspace.textDocuments.filter((d) => d.isDirty).map((d) => [d.uri.fsPath, d]));
+    const found = await collectNames({
+      text: doc.getText(),
+      languageId: doc.languageId,
+      start: cursor - prefix.length,
+      cursor,
+      end: cursor + suffix.length,
+      file: doc.uri.fsPath,
+      root: folder ? folder.uri.fsPath : '',
+      openText: (file) => (open.has(file) ? open.get(file).getText() : undefined),
+    });
+    log.appendLine(`[context] ${found.names} names added, ${found.files} imported files, ${found.text.length} characters`);
+    return found.text;
+  } catch (e) {
+    log.appendLine(`[context] skipped: ${e.message}`);
+    return '';
+  }
 }
 
 function childEnv(c) {
@@ -193,7 +219,20 @@ async function suggest(refocus) {
   const doc = editor.document;
   const pos = editor.selection.active;
   const { prefix, suffix } = getContext(doc, pos, c.linesBefore, c.linesAfter);
-  const key = crypto.createHash('sha1').update(`${c.model}\0${doc.uri.toString()}\0${prefix}\0${suffix}`).digest('hex');
+  let extra = '';
+  if (c.widerContext) {
+    let cancelled = false;
+    running = { cancel: () => (cancelled = true) };
+    refreshStatus();
+    extra = await getExtra(doc, pos, prefix, suffix);
+    running = null;
+    refreshStatus();
+    if (cancelled) {
+      vscode.window.setStatusBarMessage('Claude Suggest: cancelled', 2000);
+      return;
+    }
+  }
+  const key = crypto.createHash('sha1').update(`${c.model}\0${doc.uri.toString()}\0${prefix}\0${suffix}\0${extra}`).digest('hex');
 
   const cached = cache.get(key);
   if (cached) return present(editor, doc, pos, cached.text, cached.model, refocus);
@@ -210,6 +249,7 @@ async function suggest(refocus) {
       prefix,
       suffix,
       maxLines: c.maxLines,
+      extra,
     });
     parsed = await callClaude(c, prompt);
   } catch (e) {

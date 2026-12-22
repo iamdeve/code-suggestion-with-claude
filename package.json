@@ -120,6 +120,11 @@
           "maximum": 200,
           "description": "Lines of code below the cursor sent as context."
         },
+        "claudeSuggest.widerContext": {
+          "type": "boolean",
+          "default": true,
+          "description": "Also send names and signatures (never values) from the rest of the file and from the project files it imports. JavaScript, TypeScript and Python."
+        },
         "claudeSuggest.maxSuggestionLines": {
           "type": "number",
           "default": 15,
@@ -160,6 +165,7 @@
   },
   "scripts": {
     "test": "node test/run.js",
-    "test:live": "node test/live.js"
+    "test:live": "node test/live.js",
+    "test:live-context": "node test/live-context.js"
   }
 }
