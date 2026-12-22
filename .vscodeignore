@@ -1,4 +1,5 @@
 test/**
+.tests/**
 .vscodeignore
 *.vsix
 _project/**

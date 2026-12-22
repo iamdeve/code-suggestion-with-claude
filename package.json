@@ -2,7 +2,7 @@
   "name": "claude-suggest",
   "displayName": "Claude Suggest (on demand)",
   "description": "On-demand inline code suggestions through your local Claude Code CLI and Claude subscription. No API key. Nothing is sent until you ask.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "yamin",
   "license": "MIT",
   "engines": {
